@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>李文正 416 · 2.5D WiFi 室内定位一体化应用</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --card2: #263348;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --primary: #38bdf8;
+    --primary-d: #0284c7;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a855f7;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px; overflow: hidden;
+  }
+  .app-shell {
+    display: flex; flex-direction: column; height: 100%; max-width: 720px; margin: 0 auto;
+    background: var(--bg);
+  }
+  /* Header */
+  .header {
+    padding: 10px 14px 8px; background: #0b1220; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+  }
+  .header-title { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
+  .header-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .badge {
+    font-size: 11px; padding: 3px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap;
+    background: rgba(56,189,248,0.15); color: var(--primary); border: 1px solid rgba(56,189,248,0.35);
+  }
+  .badge.ok { background: rgba(34,197,94,0.15); color: #4ade80; border-color: rgba(34,197,94,0.35); }
+  .badge.warn { background: rgba(245,158,11,0.15); color: #fbbf24; border-color: rgba(245,158,11,0.35); }
+  .badge.err { background: rgba(239,68,68,0.15); color: #f87171; border-color: rgba(239,68,68,0.35); }
+
+  /* Main scrollable area */
+  .main {
+    flex: 1; overflow-y: auto; padding: 10px 12px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .tab-panel { display: none; flex-direction: column; gap: 10px; }
+  .tab-panel.active { display: flex; }
+
+  /* Cards */
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px;
+  }
+  .card-title {
+    font-size: 13px; font-weight: 700; color: var(--primary); margin-bottom: 8px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+
+  /* Map container */
+  .map-wrap {
+    position: relative; background: #0b1220; border: 1px solid var(--border);
+    border-radius: 12px; overflow: hidden; width: 100%;
+  }
+  .map-canvas { display: block; width: 100%; height: 290px; touch-action: none; }
+  .map-toolbar {
+    display: flex; gap: 5px; padding: 8px; background: rgba(15,23,42,0.92);
+    border-bottom: 1px solid var(--border); flex-wrap: wrap; align-items: center;
+  }
+  .pill-btn {
+    border: 1px solid var(--border); background: var(--card2); color: var(--muted);
+    padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .pill-btn.active {
+    background: var(--primary-d); color: #fff; border-color: var(--primary);
+  }
+
+  /* Controls & Buttons */
+  .btn {
+    border: none; border-radius: 10px; padding: 11px 14px; font-size: 14px; font-weight: 700;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: opacity 0.15s, transform 0.08s;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff; width: 100%; }
+  .btn-green { background: linear-gradient(135deg, #16a34a, #15803d); color: #fff; width: 100%; }
+  .btn-red { background: linear-gradient(135deg, #dc2626, #b91c1c); color: #fff; width: 100%; }
+  .btn-ghost {
+    background: var(--card2); color: var(--text); border: 1px solid var(--border);
+    padding: 8px 12px; font-size: 12px; font-weight: 600;
+  }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn-row > * { flex: 1; min-width: 110px; }
+
+  /* Form inputs */
+  .field-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .field { flex: 1; min-width: 80px; display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 11px; color: var(--muted); }
+  select, input[type="text"], input[type="number"] {
+    background: #0b1220; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 9px; font-size: 13px; width: 100%;
+  }
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between; font-size: 12px;
+    color: var(--muted); padding: 4px 0;
+  }
+
+  /* Result metrics */
+  .metrics-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 6px;
+  }
+  .metric-box {
+    background: #0b1220; border: 1px solid var(--border); border-radius: 10px; padding: 8px; text-align: center;
+  }
+  .metric-val { font-size: 16px; font-weight: 800; color: var(--text); }
+  .metric-lbl { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  .alert-box {
+    padding: 10px 12px; border-radius: 10px; font-size: 12px; line-height: 1.5;
+    border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.12); color: #fde68a;
+  }
+  .alert-box.err {
+    border-color: rgba(239,68,68,0.5); background: rgba(239,68,68,0.13); color: #fecaca;
+  }
+  .alert-box.ok {
+    border-color: rgba(34,197,94,0.45); background: rgba(34,197,94,0.12); color: #bbf7d0;
+  }
+
+  .rp-list { max-height: 170px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+  .rp-item {
+    display: flex; align-items: center; justify-content: space-between;
+    background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px;
+    font-size: 12px; cursor: pointer;
+  }
+  .rp-item.selected { border-color: var(--primary); background: rgba(56,189,248,0.12); }
+
+  /* Slider */
+  input[type="range"] { width: 100%; accent-color: var(--primary); }
+
+  /* Segmented control */
+  .seg-bar {
+    display: flex; background: #0b1220; border: 1px solid var(--border); border-radius: 10px; padding: 3px;
+  }
+  .seg-btn {
+    flex: 1; border: none; background: transparent; color: var(--muted); padding: 7px;
+    border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .seg-btn.active { background: var(--primary-d); color: #fff; }
+
+  /* Bottom Navigation */
+  .bottom-nav {
+    display: grid; grid-template-columns: repeat(4, 1fr); background: #0b1220;
+    border-top: 1px solid var(--border); padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    flex-shrink: 0;
+  }
+  .nav-item {
+    border: none; background: transparent; color: var(--muted); display: flex; flex-direction: column;
+    align-items: center; gap: 2px; font-size: 11px; font-weight: 600; cursor: pointer; padding: 4px 0;
+  }
+  .nav-item .ico { font-size: 18px; line-height: 1.1; }
+  .nav-item.active { color: var(--primary); }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%);
+    background: rgba(15,23,42,0.95); color: #fff; border: 1px solid var(--primary);
+    padding: 8px 14px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    z-index: 999; opacity: 0; pointer-events: none; transition: opacity 0.2s; max-width: 90%; text-align: center;
+  }
+  .toast.show { opacity: 1; }
+  .hidden { display: none !important; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .legend-row {
+    display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--muted);
+    padding: 6px 10px; background: #0b1220; border-top: 1px solid var(--border);
+  }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Header -->
+  <header class="header">
+    <div>
+      <div class="header-title">李文正 416 · 2.5D 室内定位</div>
+      <div class="header-sub" id="hdrPkgName">加载地图包中...</div>
+    </div>
+    <span class="badge" id="hdrModeBadge">检测环境...</span>
+  </header>
+
+  <!-- Main Content -->
+  <main class="main">
+    <!-- TAB 1: 定位 -->
+    <section id="tab-locate" class="tab-panel active">
+      <div id="locGuardBanner" class="alert-box err hidden"></div>
+
+      <div class="map-wrap">
+        <div class="map-toolbar">
+          <button class="pill-btn active" data-loc-view="auto">自动切层</button>
+          <button class="pill-btn" data-loc-view="4F">4F</button>
+          <button class="pill-btn" data-loc-view="stairs">楼梯间</button>
+          <button class="pill-btn" data-loc-view="5F">5F</button>
+          <button class="pill-btn" data-loc-view="all">2.5D全景</button>
+        </div>
+        <canvas id="locCanvas" class="map-canvas"></canvas>
+        <div class="legend-row">
+          <span><i class="dot" style="background:#64748b"></i>参考点 RP</span>
+          <span><i class="dot" style="background:#ef4444"></i>定位结果 LOC</span>
+          <span><i class="dot" style="background:#22c55e"></i>真值 GT</span>
+          <span><i class="dot" style="background:#38bdf8"></i>最近邻 RP</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <button id="btnLiveLocate" class="btn btn-primary">📡 现场扫描 WiFi 并定位</button>
+        <div class="field-row" style="margin-top:10px;">
+          <div class="field">
+            <label>定位算法</label>
+            <select id="selAlgo">
+              <option value="wknn_cos">WKNN (余弦相似度，推荐)</option>
+              <option value="knn_l2">KNN (K=2，欧氏距离)</option>
+              <option value="nn_l2">NN (最近邻，欧氏距离)</option>
+              <option value="bayes">贝叶斯概率 (Bayes)</option>
+            </select>
+          </div>
+          <div class="field" style="flex:0 0 auto; min-width:110px;">
+            <label>几何约束</label>
+            <select id="selClamp">
+              <option value="on">开启不穿墙</option>
+              <option value="off">纯数据输出</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row" style="margin-bottom:0;">
+          <div class="field">
+            <label>离线验证样本（25点真实扫描）</label>
+            <select id="selSampleScan"></select>
+          </div>
+          <button id="btnRunSample" class="btn btn-ghost" style="margin-top:15px; flex:0 0 auto;">运行样本</button>
+          <label class="btn btn-ghost" style="margin-top:15px; flex:0 0 auto; cursor:pointer;">
+            导入CSV
+            <input id="inpLocCsv" type="file" accept=".csv,.txt" class="hidden" />
+          </label>
+        </div>
+      </div>
+
+      <div class="card" id="locResultCard">
+        <div class="card-title">
+          <span>定位结果（四级分级输出）</span>
+          <span class="badge" id="locLevelBadge">待定位</span>
+        </div>
+        <div id="locSummaryText" style="font-size:13px; color:var(--muted);">
+          点击上方「现场扫描 WiFi 并定位」或选择一个离线测试样本。
+        </div>
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-val" id="resFloor">--</div>
+            <div class="metric-lbl">楼层 / 区域</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val mono" id="resCoord">--</div>
+            <div class="metric-lbl">坐标 (x, y) m</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val mono" id="resConf">--</div>
+            <div class="metric-lbl">相似度 / AP数</div>
+          </div>
+        </div>
+        <div id="resDetailLine" style="margin-top:8px; font-size:11px; color:var(--muted);"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: 建图 -->
+    <section id="tab-map" class="tab-panel">
+      <div class="map-wrap">
+        <div class="map-toolbar">
+          <button class="pill-btn active" data-map-floor="4F">4F (14点)</button>
+          <button class="pill-btn" data-map-floor="stairs">楼梯间 (5点)</button>
+          <button class="pill-btn" data-map-floor="5F">5F (6点)</button>
+          <span style="margin-left:auto; font-size:11px; color:var(--muted);">点击地图新增/选中参考点</span>
+        </div>
+        <canvas id="mapCanvas" class="map-canvas"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>参考点（RP）属性与现场采集</span>
+          <span class="badge" id="mapRpCountBadge">25 点</span>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>点位 ID</label><input id="inpRpId" type="text" placeholder="如 P4-15" /></div>
+          <div class="field"><label>楼层</label>
+            <select id="inpRpFloor">
+              <option value="4F">4F</option>
+              <option value="stairs">楼梯间</option>
+              <option value="5F">5F</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>X (m)</label><input id="inpRpX" type="number" step="0.05" /></div>
+          <div class="field"><label>Y (m)</label><input id="inpRpY" type="number" step="0.05" /></div>
+          <div class="field"><label>Z 高度 (m)</label><input id="inpRpZ" type="number" step="0.25" value="0" /></div>
+          <div class="field"><label>采集轮数</label><input id="inpCollectRounds" type="number" min="1" max="30" value="5" /></div>
+        </div>
+        <div class="btn-row" style="margin-bottom:8px;">
+          <button id="btnLiveCollect" class="btn btn-green">📶 现场采集 WiFi 建库</button>
+          <label class="btn btn-ghost" style="cursor:pointer;">
+            📂 导入 CSV 绑定指纹
+            <input id="inpMapCsv" type="file" accept=".csv,.txt" class="hidden" />
+          </label>
+        </div>
+        <div id="collectProgress" class="alert-box ok hidden" style="margin-bottom:8px;"></div>
+        <div class="btn-row">
+          <button id="btnSaveRpMeta" class="btn btn-ghost">保存坐标修改</button>
+          <button id="btnDeleteRp" class="btn btn-ghost" style="color:#f87171;">删除选中点</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>当前楼层参考点列表</span><span style="font-size:11px;color:var(--muted);">点击选中</span></div>
+        <div id="rpListBox" class="rp-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 轨迹 -->
+    <section id="tab-track" class="tab-panel">
+      <div class="seg-bar">
+        <button class="seg-btn active" data-trk-mode="live">现场采集轨迹 (WiFi+IMU)</button>
+        <button class="seg-btn" data-trk-mode="replay">T-01 实测跨层回放</button>
+      </div>
+
+      <div class="map-wrap">
+        <div class="map-toolbar">
+          <button class="pill-btn active" data-trk-view="all">2.5D全景</button>
+          <button class="pill-btn" data-trk-view="auto">跟随楼层</button>
+          <button class="pill-btn" data-trk-view="4F">4F</button>
+          <button class="pill-btn" data-trk-view="stairs">楼梯间</button>
+          <button class="pill-btn" data-trk-view="5F">5F</button>
+        </div>
+        <canvas id="trkCanvas" class="map-canvas" style="height:310px;"></canvas>
+        <div class="legend-row">
+          <span><i class="dot" style="background:#38bdf8"></i>4F 轨迹</span>
+          <span><i class="dot" style="background:#f59e0b"></i>楼梯间轨迹</span>
+          <span><i class="dot" style="background:#a855f7"></i>5F 轨迹</span>
+          <span><i class="dot" style="background:#22c55e"></i>真值 GT</span>
+          <span><i class="dot" style="background:#ef4444"></i>WiFi 锚点</span>
+        </div>
+      </div>
+
+      <!-- Sub-panel: Live WiFi + IMU Tracking -->
+      <div id="trkLivePanel" class="card">
+        <div class="card-title">
+          <span>现场 WiFi + 陀螺仪 + 加速度计轨迹记录</span>
+          <span class="badge" id="trkLiveState">待机</span>
+        </div>
+        <div class="btn-row" style="margin-bottom:8px;">
+          <button id="btnStartLiveTrk" class="btn btn-green">▶ 开始记录轨迹</button>
+          <button id="btnStopLiveTrk" class="btn btn-red hidden">⏹ 停止记录</button>
+        </div>
+        <div class="metrics-grid">
+          <div class="metric-box"><div class="metric-val mono" id="liveSteps">0</div><div class="metric-lbl">检测步数</div></div>
+          <div class="metric-box"><div class="metric-val mono" id="liveYaw">0°</div><div class="metric-lbl">陀螺航向</div></div>
+          <div class="metric-box"><div class="metric-val mono" id="liveWifiCnt">0</div><div class="metric-lbl">WiFi 锚点</div></div>
+        </div>
+        <div class="metrics-grid" style="margin-top:6px;">
+          <div class="metric-box"><div class="metric-val" id="liveFloor">--</div><div class="metric-lbl">当前楼层</div></div>
+          <div class="metric-box"><div class="metric-val mono" id="livePos">--</div><div class="metric-lbl">位置 (x,y)</div></div>
+          <div class="metric-box"><div class="metric-val mono" id="liveDur">0.0s</div><div class="metric-lbl">记录时长</div></div>
+        </div>
+        <div class="btn-row" style="margin-top:10px;">
+          <button id="btnExportLiveTrk" class="btn btn-ghost">导出轨迹 CSV</button>
+          <button id="btnClearLiveTrk" class="btn btn-ghost">清空轨迹</button>
+        </div>
+        <div style="margin-top:8px; font-size:11px; color:var(--muted); line-height:1.5;">
+          工作逻辑：以 WiFi 2.5D 分层定位提供楼层判别与绝对位置锚点，同时以手机加速度计步态检测 + 陀螺仪垂直轴航向积分填充连续轨迹，并在楼层切换与走廊内做平滑拉回。
+        </div>
+      </div>
+
+      <!-- Sub-panel: T-01 Replay -->
+      <div id="trkReplayPanel" class="card hidden">
+        <div class="card-title">
+          <span>T-01 跨层实测回放（4F → 楼梯间 → 5F）</span>
+          <span class="badge ok" id="replayErrBadge">3D均差 0.75 m</span>
+        </div>
+        <div class="field-row">
+          <button id="btnReplayPlay" class="btn btn-primary" style="flex:1.2;">▶ 播放回放</button>
+          <button id="btnReplayReset" class="btn btn-ghost" style="flex:0.6;">重置</button>
+          <select id="selReplaySpeed" style="flex:0.6;">
+            <option value="1">1×</option>
+            <option value="2" selected>2×</option>
+            <option value="4">4×</option>
+          </select>
+        </div>
+        <input id="rngReplay" type="range" min="0" max="100" value="100" />
+        <div class="switch-row">
+          <span id="replayTimeLabel" class="mono">0.0 s / 130.0 s</span>
+          <span id="replayPosLabel" class="mono">--</span>
+        </div>
+        <div class="field-row" style="margin-top:6px; margin-bottom:0;">
+          <div class="field">
+            <label>轨迹优化版本</label>
+            <select id="selReplayVer">
+              <option value="map">优化四：纯数据优化 + 不穿墙约束 (0.75 m)</option>
+              <option value="pure">优化二+三：纯数据优化 无地图约束 (0.79 m)</option>
+            </select>
+          </div>
+          <div class="field" style="flex:0 0 auto;">
+            <label>叠加图层</label>
+            <select id="selReplayGt">
+              <option value="both">真值 GT + WiFi锚点</option>
+              <option value="gt">仅显示真值 GT</option>
+              <option value="none">仅显示轨迹</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: 地图包 -->
+    <section id="tab-pkg" class="tab-panel">
+      <div class="card">
+        <div class="card-title">
+          <span>当前地图包信息</span>
+          <span class="badge ok" id="pkgCalBadge">已标定 1m=100px</span>
+        </div>
+        <div id="pkgInfoBox" style="font-size:12px; line-height:1.8; color:var(--text);"></div>
+        <div class="btn-row" style="margin-top:10px;">
+          <button id="btnExportPkg" class="btn btn-primary">💾 导出地图包 (.json)</button>
+          <label class="btn btn-ghost" style="cursor:pointer;">
+            📥 导入地图包 (.json)
+            <input id="inpImportPkg" type="file" accept=".json" class="hidden" />
+          </label>
+        </div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button id="btnNewBlankPkg" class="btn btn-ghost">新建空白 416 地图包</button>
+          <button id="btnResetPresetPkg" class="btn btn-ghost">恢复预置 25 点库</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>真机传感器与环境诊断</span></div>
+        <div id="diagBox" style="font-size:12px; line-height:1.7; color:var(--muted);"></div>
+        <div class="alert-box" style="margin-top:8px;">
+          <b>安卓真机使用提醒：</b><br/>
+          1. 首次打开请授予「精确定位」权限（Android 扫描 WiFi 必需）。<br/>
+          2. 请在手机 <b>设置 → 开发者选项</b> 中关闭 <b>「WLAN 扫描节流 (Wi-Fi scan throttling)」</b>，否则系统会限制每 2 分钟仅允许扫描 4 次。
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Bottom Navigation -->
+  <nav class="bottom-nav">
+    <button class="nav-item active" data-tab="locate"><span class="ico">📍</span><span>定位</span></button>
+    <button class="nav-item" data-tab="map"><span class="ico">🗺️</span><span>建图</span></button>
+    <button class="nav-item" data-tab="track"><span class="ico">🧭</span><span>轨迹</span></button>
+    <button class="nav-item" data-tab="pkg"><span class="ico">📦</span><span>地图包</span></button>
+  </nav>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="preset_data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
