@@ -364,20 +364,36 @@
         </div>
         <div class="metrics-grid">
           <div class="metric-box"><div class="metric-val mono" id="liveSteps">0</div><div class="metric-lbl">检测步数</div></div>
-          <div class="metric-box"><div class="metric-val mono" id="liveYaw">0°</div><div class="metric-lbl">陀螺航向</div></div>
-          <div class="metric-box"><div class="metric-val mono" id="liveWifiCnt">0</div><div class="metric-lbl">WiFi 锚点</div></div>
+          <div class="metric-box"><div class="metric-val mono" id="liveYaw">0°</div><div class="metric-lbl">相对航向</div></div>
+          <div class="metric-box"><div class="metric-val mono" id="liveWifiCnt">0 (0/0)</div><div class="metric-lbl">WiFi(新/缓)</div></div>
         </div>
         <div class="metrics-grid" style="margin-top:6px;">
           <div class="metric-box"><div class="metric-val" id="liveFloor">--</div><div class="metric-lbl">当前楼层</div></div>
           <div class="metric-box"><div class="metric-val mono" id="livePos">--</div><div class="metric-lbl">位置 (x,y)</div></div>
           <div class="metric-box"><div class="metric-val mono" id="liveDur">0.0s</div><div class="metric-lbl">记录时长</div></div>
         </div>
+        <div class="field-row" style="margin-top:10px; margin-bottom:0;">
+          <div class="field">
+            <label>轨迹图层</label>
+            <select id="selLiveTrkLayer">
+              <option value="fused">WiFi+IMU 全局精修（停表自动生成）</option>
+              <option value="realtime">实时高频 WiFi 平滑轨迹</option>
+            </select>
+          </div>
+          <div class="field" style="flex:0 0 auto; min-width:105px;">
+            <label>几何约束</label>
+            <select id="selLiveClamp">
+              <option value="on">开启不穿墙</option>
+              <option value="off">纯数据输出</option>
+            </select>
+          </div>
+        </div>
         <div class="btn-row" style="margin-top:10px;">
           <button id="btnExportLiveTrk" class="btn btn-ghost">导出轨迹 CSV</button>
           <button id="btnClearLiveTrk" class="btn btn-ghost">清空轨迹</button>
         </div>
         <div style="margin-top:8px; font-size:11px; color:var(--muted); line-height:1.5;">
-          工作逻辑：以 WiFi 2.5D 分层定位提供楼层判别与绝对位置锚点，同时以手机加速度计步态检测 + 陀螺仪垂直轴航向积分填充连续轨迹，并在楼层切换与走廊内做平滑拉回。
+          <b>两阶段融合引擎：</b>行走中采用高频链式 WiFi 扫描实时绘制路径（不依赖初始朝向，绝不乱飘），后台 50Hz 静默记录加速度计与陀螺仪；点击「停止记录」后自动运行全局 Procrustes 刚体对齐 + 楼梯步长折减 + 高斯平滑软拉回，输出完整高精度跨层轨迹。
         </div>
       </div>
 

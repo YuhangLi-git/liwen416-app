@@ -23,19 +23,23 @@
   let trkMode = 'live'; // 'live' | 'replay'
   let trkView = 'all';
   let liveRunning = false;
-  let livePoints = [];     // [{t, floor, x, y, z}]
-  let liveWifiFixes = [];  // [{t, floor, x, y, z, apCount}]
+  let livePoints = [];      // Realtime smoothed WiFi points: [{t, floor, x, y, z}]
+  let liveFusedPoints = []; // Post-stop global Procrustes WiFi+IMU fused points: [{t, floor, x, y, z}]
+  let liveWifiFixes = [];   // [{t, floor, x, y, z, apCount, throttled}]
+  let liveImuRaw = [];      // [{t, ax, ay, az, gx, gy, gz}] (t in seconds from liveStartMs)
+  let liveFreshCnt = 0;
+  let liveCacheCnt = 0;
   let liveStartMs = 0;
   let liveSteps = 0;
-  let liveYaw = 0;         // radians
-  let livePos = null;      // {floor, x, y, z}
+  let liveYaw = 0;          // relative radians for display
+  let livePos = null;       // {floor, x, y, z}
   let liveTimer = null;
-  let liveWifiTimer = null;
+  let liveWifiTimeout = null;
   let imuLastTs = 0;
   let accEma = 9.81;
   let lastStepMs = 0;
   let stepAbove = false;
-  let gVec = [0, 0, 9.81]; // low-pass gravity estimate for vertical yaw projection
+  let gVec = [0, 0, 9.81];  // low-pass gravity estimate for vertical yaw projection
 
   // Replay state
   let replayIdx = 0;
@@ -631,13 +635,19 @@
     });
   }
 
-  // ---- Live WiFi + IMU Trajectory Engine ----
+  // ---- Live WiFi + IMU Two-Stage Trajectory Engine ----
+  // Stage A (walking): High-frequency chained WiFi scan -> smoothed realtime path (no heading assumption!)
+  //                    while silently recording 50Hz Acc + Gyro in liveImuRaw.
+  // Stage B (on stop): Global Procrustes similarity alignment + stair step factor + Gaussian soft pull.
   window.__onImuBatch = function (jsonStr) {
     if (!liveRunning) return;
     let samples;
     try { samples = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr; } catch (e) { return; }
     for (const s of samples) {
       const ts = s.t; // ms
+      const tSec = Math.max(0, (ts - liveStartMs) / 1000);
+      liveImuRaw.push({ t: tSec, ax: s.ax, ay: s.ay, az: s.az, gx: s.gx, gy: s.gy, gz: s.gz });
+
       const dt = imuLastTs > 0 ? Math.min(0.1, Math.max(0, (ts - imuLastTs) / 1000)) : 0.02;
       imuLastTs = ts;
 
@@ -648,13 +658,13 @@
       gVec[2] = alphaG * gVec[2] + (1 - alphaG) * s.az;
       const gNorm = Math.hypot(gVec[0], gVec[1], gVec[2]) || 9.81;
 
-      // Gravity-projected vertical angular velocity (handles phone tilt!)
+      // Gravity-projected vertical angular velocity (for telemetry display)
       const gzProj = (s.gx * gVec[0] + s.gy * gVec[1] + s.gz * gVec[2]) / gNorm;
       if (Math.abs(gzProj) > 0.03) {
         liveYaw += gzProj * dt;
       }
 
-      // Step detection on acceleration magnitude
+      // Step counter (telemetry only; does NOT push unaligned position)
       const aMag = Math.hypot(s.ax, s.ay, s.az);
       accEma = 0.8 * accEma + 0.2 * aMag;
       const dyn = accEma - gNorm;
@@ -662,30 +672,17 @@
         stepAbove = true;
         lastStepMs = ts;
         liveSteps++;
-        if (livePos) {
-          const stepLen = livePos.floor === 'stairs' ? 0.45 : 0.65;
-          let nx = livePos.x + stepLen * Math.cos(liveYaw);
-          let ny = livePos.y + stepLen * Math.sin(liveYaw);
-          [nx, ny] = clampMap(livePos.floor, nx, ny);
-          livePos.x = nx;
-          livePos.y = ny;
-          livePoints.push({
-            t: (Date.now() - liveStartMs) / 1000,
-            floor: livePos.floor, x: nx, y: ny, z: livePos.z
-          });
-        }
       } else if (stepAbove && dyn < 0.35) {
         stepAbove = false;
       }
     }
     updateLiveTelemetryUI();
-    renderTrackCanvas();
   };
 
   function updateLiveTelemetryUI() {
     $('liveSteps').textContent = String(liveSteps);
     $('liveYaw').textContent = `${Math.round(((liveYaw * 180 / Math.PI) % 360 + 360) % 360)}°`;
-    $('liveWifiCnt').textContent = String(liveWifiFixes.length);
+    $('liveWifiCnt').textContent = `${liveWifiFixes.length} (${liveFreshCnt}/${liveCacheCnt})`;
     $('liveFloor').textContent = livePos ? (livePos.floor === 'stairs' ? '楼梯间' : livePos.floor) : '--';
     $('livePos').textContent = livePos ? `${livePos.x.toFixed(1)}, ${livePos.y.toFixed(1)}` : '--';
     if (liveRunning) {
@@ -693,36 +690,208 @@
     }
   }
 
-  async function doLiveWifiAnchor() {
+  async function runChainedWifiLoop() {
     if (!liveRunning) return;
+    let nextDelay = 900;
     try {
       const scan = await scanWifiOnce();
-      const res = localizeScan(scan.dict, 'wknn_cos', true);
+      if (!liveRunning) return;
+      if (scan.throttled) {
+        liveCacheCnt++;
+        nextDelay = 1600;
+      } else {
+        liveFreshCnt++;
+        nextDelay = 850;
+      }
+      const useClamp = $('selLiveClamp').value === 'on';
+      const res = localizeScan(scan.dict, 'wknn_cos', useClamp);
       if (res.ok && res.level <= 2) {
         const t = (Date.now() - liveStartMs) / 1000;
-        liveWifiFixes.push({ t, floor: res.floor, x: res.x, y: res.y, z: res.z, apCount: res.matchedAps });
-        if (!livePos) {
+        liveWifiFixes.push({
+          t, floor: res.floor, x: res.x, y: res.y, z: res.z,
+          apCount: res.matchedAps, throttled: scan.throttled
+        });
+        if (!livePos || res.floor !== livePos.floor) {
           livePos = { floor: res.floor, x: res.x, y: res.y, z: res.z };
         } else {
-          // Floor switch or soft pull (alpha = 0.40)
-          if (res.floor !== livePos.floor) {
-            livePos.floor = res.floor;
-            livePos.x = res.x; livePos.y = res.y; livePos.z = res.z;
-          } else {
-            const alpha = 0.40;
-            let nx = (1 - alpha) * livePos.x + alpha * res.x;
-            let ny = (1 - alpha) * livePos.y + alpha * res.y;
-            [nx, ny] = clampMap(livePos.floor, nx, ny);
-            livePos.x = nx; livePos.y = ny; livePos.z = (1 - alpha) * livePos.z + alpha * res.z;
-          }
+          // Exponential smoothing for clean real-time path without heading drift
+          const alpha = 0.65;
+          let nx = (1 - alpha) * livePos.x + alpha * res.x;
+          let ny = (1 - alpha) * livePos.y + alpha * res.y;
+          if (useClamp) [nx, ny] = clampMap(livePos.floor, nx, ny);
+          livePos.x = nx; livePos.y = ny; livePos.z = (1 - alpha) * livePos.z + alpha * res.z;
         }
         livePoints.push({ t, floor: livePos.floor, x: livePos.x, y: livePos.y, z: livePos.z });
         updateLiveTelemetryUI();
         renderTrackCanvas();
+      } else {
+        updateLiveTelemetryUI();
       }
     } catch (e) {
-      // Ignore single scan failure during continuous tracking
+      nextDelay = 1500;
     }
+    if (liveRunning) {
+      liveWifiTimeout = setTimeout(runChainedWifiLoop, nextDelay);
+    }
+  }
+
+  // Global Procrustes + Stair Factor + Gaussian Soft Pull (ported 1:1 from run_traj_optimization.py)
+  function runProcrustesFusion(useClamp) {
+    if (liveWifiFixes.length < 3 || liveImuRaw.length < 25) return [];
+
+    const maxT = Math.max(
+      liveImuRaw[liveImuRaw.length - 1].t,
+      liveWifiFixes[liveWifiFixes.length - 1].t
+    );
+    const maxB = Math.min(6000, Math.max(10, Math.ceil(maxT * 10)));
+    const n = maxB + 1;
+
+    // Bin 50Hz IMU into 0.1s bins with gravity-projected vertical gyro
+    const gyrSum = new Float64Array(n);
+    const gyrCnt = new Int32Array(n);
+    const accSum = new Float64Array(n);
+    const accSum2 = new Float64Array(n);
+    const accCnt = new Int32Array(n);
+    let gxG = 0, gyG = 0, gzG = 9.81;
+
+    for (const s of liveImuRaw) {
+      const b = Math.floor(s.t * 10);
+      if (b < 0 || b > maxB) continue;
+      gxG = 0.92 * gxG + 0.08 * s.ax;
+      gyG = 0.92 * gyG + 0.08 * s.ay;
+      gzG = 0.92 * gzG + 0.08 * s.az;
+      const gn = Math.hypot(gxG, gyG, gzG) || 9.81;
+      const gzProj = (s.gx * gxG + s.gy * gyG + s.gz * gzG) / gn;
+      gyrSum[b] += gzProj; gyrCnt[b]++;
+      const am = Math.hypot(s.ax, s.ay, s.az);
+      accSum[b] += am; accSum2[b] += am * am; accCnt[b]++;
+    }
+
+    const gz = new Float64Array(n);
+    const std = new Float64Array(n);
+    let biasSum = 0, biasCnt = 0;
+    for (let b = 0; b < n; b++) {
+      if (gyrCnt[b] > 0) {
+        gz[b] = gyrSum[b] / gyrCnt[b];
+        if (b < Math.min(25, n)) { biasSum += gz[b]; biasCnt++; }
+      }
+      if (accCnt[b] > 1) {
+        const m = accSum[b] / accCnt[b];
+        std[b] = Math.sqrt(Math.max(0, accSum2[b] / accCnt[b] - m * m));
+      }
+    }
+    const bias = biasCnt > 0 ? biasSum / biasCnt : 0;
+    const yaw = new Float64Array(n);
+    for (let b = 1; b < n; b++) {
+      yaw[b] = yaw[b - 1] + (gz[b] - bias) * 0.1;
+    }
+
+    // Assign floor per bin from nearest WiFi anchor in time
+    const binFloor = new Array(n);
+    let fi = 0;
+    for (let b = 0; b < n; b++) {
+      const tCur = b * 0.1;
+      while (fi + 1 < liveWifiFixes.length &&
+             Math.abs(liveWifiFixes[fi + 1].t - tCur) <= Math.abs(liveWifiFixes[fi].t - tCur)) {
+        fi++;
+      }
+      binFloor[b] = liveWifiFixes[fi].floor;
+    }
+
+    // Integrate local IMU trajectory (stair horizontal factor = 0.68)
+    const imuX = new Float64Array(n);
+    const imuY = new Float64Array(n);
+    for (let b = 1; b < n; b++) {
+      const mov = std[b] > 0.22 ? 1.0 : 0.0;
+      let spd = mov * (0.5 + 0.15 * Math.min(1.2, std[b]));
+      if (binFloor[b] === 'stairs') spd *= 0.68;
+      imuX[b] = imuX[b - 1] + spd * Math.cos(yaw[b]) * 0.1;
+      imuY[b] = imuY[b - 1] + spd * Math.sin(yaw[b]) * 0.1;
+    }
+
+    // Global 2D Procrustes similarity fit across all WiFi fixes
+    const m = liveWifiFixes.length;
+    const bins = liveWifiFixes.map(f => Math.max(0, Math.min(maxB, Math.round(f.t * 10))));
+    let mIx = 0, mIy = 0, mWx = 0, mWy = 0;
+    for (let i = 0; i < m; i++) {
+      mIx += imuX[bins[i]]; mIy += imuY[bins[i]];
+      mWx += liveWifiFixes[i].x; mWy += liveWifiFixes[i].y;
+    }
+    mIx /= m; mIy /= m; mWx /= m; mWy /= m;
+
+    let den = 1e-9, numA = 0, numB = 0;
+    for (let i = 0; i < m; i++) {
+      const icx = imuX[bins[i]] - mIx, icy = imuY[bins[i]] - mIy;
+      const wcx = liveWifiFixes[i].x - mWx, wcy = liveWifiFixes[i].y - mWy;
+      den += icx * icx + icy * icy;
+      numA += icx * wcx + icy * wcy;
+      numB += icx * wcy - icy * wcx;
+    }
+    const a = numA / den;
+    const bc = numB / den;
+
+    // If user barely moved (IMU variance tiny), fall back gracefully
+    if (den < 0.05) return [];
+
+    // WiFi residuals for Gaussian low-pass soft pull (tau = 14s, alpha = 0.40)
+    const resX = new Float64Array(m);
+    const resY = new Float64Array(m);
+    for (let i = 0; i < m; i++) {
+      const icx = imuX[bins[i]] - mIx, icy = imuY[bins[i]] - mIy;
+      const px = mWx + a * icx - bc * icy;
+      const py = mWy + bc * icx + a * icy;
+      resX[i] = liveWifiFixes[i].x - px;
+      resY[i] = liveWifiFixes[i].y - py;
+    }
+
+    // Smooth Z along stair bins
+    const bStart = bins[0], bEnd = bins[m - 1];
+    const stairBins = [];
+    for (let b = bStart; b <= bEnd; b++) {
+      if (binFloor[b] === 'stairs') stairBins.push(b);
+    }
+    const stairZ = new Float64Array(n);
+    if (stairBins.length > 0) {
+      const sb0 = stairBins[0], sb1 = stairBins[stairBins.length - 1];
+      const zStart = (sb0 > bStart && binFloor[sb0 - 1] === '5F') ? 3.0 : 0.0;
+      const zEnd = (sb1 < bEnd && binFloor[sb1 + 1] === '5F') ? 3.0 : (zStart === 3.0 ? 0.0 : 3.0);
+      let tot = 0;
+      const cum = new Float64Array(stairBins.length);
+      for (let i = 1; i < stairBins.length; i++) {
+        const bPrev = stairBins[i - 1], bCur = stairBins[i];
+        tot += Math.hypot(imuX[bCur] - imuX[bPrev], imuY[bCur] - imuY[bPrev]);
+        cum[i] = tot;
+      }
+      for (let i = 0; i < stairBins.length; i++) {
+        const frac = tot > 1e-5 ? cum[i] / tot : i / Math.max(1, stairBins.length - 1);
+        stairZ[stairBins[i]] = zStart + (zEnd - zStart) * frac;
+      }
+    }
+
+    const out = [];
+    const tau = 14.0, softPull = 0.40;
+    const stepB = Math.max(2, Math.floor((bEnd - bStart) / 300));
+    for (let b = bStart; b <= bEnd; b += stepB) {
+      const dx = imuX[b] - mIx, dy = imuY[b] - mIy;
+      let px = mWx + a * dx - bc * dy;
+      let py = mWy + bc * dx + a * dy;
+      const tCur = b * 0.1;
+
+      let gwSum = 1e-9, pullX = 0, pullY = 0;
+      for (let i = 0; i < m; i++) {
+        const dt = (tCur - liveWifiFixes[i].t) / tau;
+        const w = Math.exp(-0.5 * dt * dt);
+        gwSum += w; pullX += w * resX[i]; pullY += w * resY[i];
+      }
+      px += softPull * (pullX / gwSum);
+      py += softPull * (pullY / gwSum);
+
+      const seg = binFloor[b];
+      const pz = seg === '4F' ? 0.0 : seg === '5F' ? 3.0 : stairZ[b];
+      if (useClamp) [px, py] = clampMap(seg, px, py);
+      out.push({ t: tCur, floor: seg, x: px, y: py, z: pz });
+    }
+    return out;
   }
 
   function startLiveTracking() {
@@ -734,46 +903,64 @@
     }
     liveRunning = true;
     livePoints = [];
+    liveFusedPoints = [];
     liveWifiFixes = [];
+    liveImuRaw = [];
+    liveFreshCnt = 0;
+    liveCacheCnt = 0;
     liveSteps = 0;
-    liveYaw = Math.PI / 2; // default facing north (+Y)
+    liveYaw = 0;
     livePos = null;
     liveStartMs = Date.now();
     imuLastTs = 0;
 
     $('btnStartLiveTrk').classList.add('hidden');
     $('btnStopLiveTrk').classList.remove('hidden');
-    $('trkLiveState').textContent = '采集中...';
+    $('trkLiveState').textContent = '高频采集中...';
     $('trkLiveState').className = 'badge ok';
+    $('selLiveTrkLayer').value = 'realtime';
 
     try { AndroidBridge.startImu(); } catch (e) { showToast('启动 IMU 失败: ' + e.message); }
-    doLiveWifiAnchor();
-    liveWifiTimer = setInterval(doLiveWifiAnchor, 4500);
+    runChainedWifiLoop();
     liveTimer = setInterval(updateLiveTelemetryUI, 500);
-    showToast('已启动 WiFi + 陀螺仪 + 加速度计轨迹记录');
+    showToast('已启动高频 WiFi 实时追踪 + 后台 50Hz IMU 记录');
   }
 
   function stopLiveTracking() {
     liveRunning = false;
-    clearInterval(liveWifiTimer);
+    clearTimeout(liveWifiTimeout);
     clearInterval(liveTimer);
     if (hasAndroid) {
       try { AndroidBridge.stopImu(); } catch (e) { /* ignore */ }
     }
     $('btnStartLiveTrk').classList.remove('hidden');
     $('btnStopLiveTrk').classList.add('hidden');
-    $('trkLiveState').textContent = `已记录 ${livePoints.length} 点`;
-    $('trkLiveState').className = 'badge';
-    showToast('轨迹记录已停止');
+
+    const useClamp = $('selLiveClamp').value === 'on';
+    liveFusedPoints = runProcrustesFusion(useClamp);
+    if (liveFusedPoints.length > 0) {
+      $('selLiveTrkLayer').value = 'fused';
+      $('trkLiveState').textContent = `精修完成 (${liveFusedPoints.length}点)`;
+      $('trkLiveState').className = 'badge ok';
+      showToast(`全局 Procrustes 精修完成（${liveWifiFixes.length} 个 WiFi 锚点 + ${liveImuRaw.length} 帧 IMU）`);
+    } else {
+      $('selLiveTrkLayer').value = 'realtime';
+      $('trkLiveState').textContent = `已记录 ${livePoints.length} 点`;
+      $('trkLiveState').className = 'badge';
+      showToast('记录已停止（WiFi 锚点或步行距离较短，保留实时 WiFi 轨迹）');
+    }
+    renderTrackCanvas();
   }
 
   // ---- Track Canvas Renderer (Live + T-01 Replay) ----
   function renderTrackCanvas() {
     const rep = PRESET_DATA.t01Replay;
     const isReplay = trkMode === 'replay';
+    const useFused = !liveRunning && $('selLiveTrkLayer').value === 'fused' && liveFusedPoints.length > 0;
+    const activeLiveArr = useFused ? liveFusedPoints : livePoints;
     const trackArr = isReplay
       ? ($('selReplayVer').value === 'map' ? rep.track_map : rep.track_pure)
-      : livePoints.map(p => [p.t, p.floor, p.x, p.y, p.z]);
+      : activeLiveArr.map(p => [p.t, p.floor, p.x, p.y, p.z]);
 
     const curCount = isReplay ? Math.max(1, Math.min(trackArr.length, replayIdx + 1)) : trackArr.length;
     const curPt = curCount > 0 ? trackArr[curCount - 1] : null;
@@ -1163,16 +1350,27 @@
 
     $('btnStartLiveTrk').addEventListener('click', startLiveTracking);
     $('btnStopLiveTrk').addEventListener('click', stopLiveTracking);
+    $('selLiveTrkLayer').addEventListener('change', renderTrackCanvas);
+    $('selLiveClamp').addEventListener('change', () => {
+      if (!liveRunning && liveWifiFixes.length >= 3 && liveImuRaw.length >= 25) {
+        liveFusedPoints = runProcrustesFusion($('selLiveClamp').value === 'on');
+      }
+      renderTrackCanvas();
+    });
     $('btnClearLiveTrk').addEventListener('click', () => {
       if (liveRunning) stopLiveTracking();
-      livePoints = []; liveWifiFixes = []; liveSteps = 0; livePos = null;
+      livePoints = []; liveFusedPoints = []; liveWifiFixes = []; liveImuRaw = [];
+      liveFreshCnt = 0; liveCacheCnt = 0; liveSteps = 0; livePos = null;
+      $('trkLiveState').textContent = '待机';
+      $('trkLiveState').className = 'badge';
       updateLiveTelemetryUI(); renderTrackCanvas();
       showToast('已清空现场轨迹');
     });
     $('btnExportLiveTrk').addEventListener('click', () => {
-      if (livePoints.length === 0) { showToast('暂无轨迹可导出'); return; }
+      const src = ($('selLiveTrkLayer').value === 'fused' && liveFusedPoints.length > 0) ? liveFusedPoints : livePoints;
+      if (src.length === 0) { showToast('暂无轨迹可导出'); return; }
       const header = 't_sec,floor,x,y,z\n';
-      const rows = livePoints.map(p => `${p.t.toFixed(2)},${p.floor},${p.x.toFixed(3)},${p.y.toFixed(3)},${p.z.toFixed(2)}`).join('\n');
+      const rows = src.map(p => `${p.t.toFixed(2)},${p.floor},${p.x.toFixed(3)},${p.y.toFixed(3)},${p.z.toFixed(2)}`).join('\n');
       exportTextFile('live_trajectory.csv', header + rows, 'text/csv');
     });
 
